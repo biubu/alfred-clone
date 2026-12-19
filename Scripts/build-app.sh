@@ -11,16 +11,17 @@ cd "$(dirname "$0")/.."
 VERSION="${APP_VERSION:-1.0.0}"
 BUILD_NUMBER="${APP_BUILD:-1}"
 
-SDK="/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk"
-if [ ! -d "$SDK" ]; then
-    echo "未找到 $SDK，尝试使用默认 SDK。"
-    SDK_ARG=()
-else
-    SDK_ARG=(--sdk "$SDK")
-fi
+SDK="${SDK_PATH:-/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk}"
 
 echo "==> 编译 (release)"
-swift build -c release "${SDK_ARG[@]}"
+# 注意：macOS 自带 bash 3.2 在 set -u 下展开空数组会报 unbound variable，
+# 因此这里分成两个显式命令，而不是拼接可能为空的 SDK_ARG 数组。
+if [ -d "$SDK" ]; then
+    swift build -c release --sdk "$SDK"
+else
+    echo "未找到 $SDK，使用默认 SDK。"
+    swift build -c release
+fi
 
 APP="dist/AlfredClone.app"
 echo "==> 组装 $APP"
