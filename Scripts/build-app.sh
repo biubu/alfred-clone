@@ -19,7 +19,7 @@ echo "==> 编译 (release)"
 if [ -d "$SDK" ]; then
     swift build -c release --sdk "$SDK"
 else
-    echo "未找到 $SDK，使用默认 SDK。"
+    echo "未找到 ${SDK}，使用默认 SDK。"
     swift build -c release
 fi
 
