@@ -21,23 +21,33 @@ enum Calculator {
         return value
     }
 
-    static func format(_ value: Double) -> String {
-        if abs(value) >= 1e15 || (abs(value) > 0 && abs(value) < 1e-9) {
-            return String(format: "%.6e", value)
-        }
-        if abs(value.rounded() - value) < 1e-9 {
-            let f = NumberFormatter()
-            f.numberStyle = .decimal
-            f.usesGroupingSeparator = true
-            f.maximumFractionDigits = 0
-            return f.string(from: NSNumber(value: value.rounded())) ?? String(Int(value.rounded()))
-        }
+    // 格式化器创建成本不低，而计算器每次按键都会格式化一次，复用即可。
+    private static let integerFormatter: NumberFormatter = {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.usesGroupingSeparator = true
+        f.maximumFractionDigits = 0
+        return f
+    }()
+
+    private static let decimalFormatter: NumberFormatter = {
         let f = NumberFormatter()
         f.numberStyle = .decimal
         f.usesGroupingSeparator = true
         f.maximumFractionDigits = 8
         f.minimumFractionDigits = 0
-        return f.string(from: NSNumber(value: value)) ?? String(value)
+        return f
+    }()
+
+    static func format(_ value: Double) -> String {
+        if abs(value) >= 1e15 || (abs(value) > 0 && abs(value) < 1e-9) {
+            return String(format: "%.6e", value)
+        }
+        if abs(value.rounded() - value) < 1e-9 {
+            return integerFormatter.string(from: NSNumber(value: value.rounded()))
+                ?? String(Int(value.rounded()))
+        }
+        return decimalFormatter.string(from: NSNumber(value: value)) ?? String(value)
     }
 }
 

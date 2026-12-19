@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import SwiftUI
 
@@ -23,6 +24,18 @@ struct ClipboardItem: Identifiable, Codable, Equatable {
     var filePath: String?
     var date: Date
     var appName: String?
+    /// 图片内容的 SHA-256，用于去重（文件路径每次都是新的 UUID，不能作为判据）。
+    var contentHash: String? = nil
+    /// 预先小写化的检索前缀，避免过滤时对每条 200KB 文本反复 lowercased()。
+    var searchText: String? = nil
+
+    /// 在入库时调用，构造用于快速过滤的检索文本。
+    mutating func buildSearchText() {
+        var parts = [previewTitle]
+        if let appName, !appName.isEmpty { parts.append(appName) }
+        if let text { parts.append(String(text.prefix(2000))) }
+        searchText = parts.joined(separator: "\n").lowercased()
+    }
 
     var previewTitle: String {
         switch kind {
@@ -72,6 +85,9 @@ final class ClipboardStore: ObservableObject {
 
     private init() {
         load()
+        // 旧版本写出的文件是默认 0644，启动时顺手收紧一次。
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                               ofItemAtPath: Self.fileURL.path)
     }
 
     // MARK: Monitoring
@@ -105,16 +121,29 @@ final class ClipboardStore: ObservableObject {
 
         if let string = pb.string(forType: .string), !string.isEmpty {
             let text = String(string.prefix(200_000))
-            add(ClipboardItem(kind: .text, text: text, filePath: nil, date: Date(), appName: sourceName))
+            var item = ClipboardItem(kind: .text, text: text, filePath: nil, date: Date(), appName: sourceName)
+            item.buildSearchText()
+            add(item)
             return
         }
 
         if let png = pngData(from: pb) {
+            let hash = Self.sha256(png)
+            // 同一张图反复复制时直接置顶，不再生成新文件。
+            if let existing = items.first(where: { $0.kind == .image && $0.contentHash == hash }) {
+                promote(existing)
+                return
+            }
             let name = UUID().uuidString + ".png"
             let url = AppPaths.clipboardImages.appendingPathComponent(name)
             do {
                 try png.write(to: url)
-                add(ClipboardItem(kind: .image, text: nil, filePath: url.path, date: Date(), appName: sourceName))
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                                       ofItemAtPath: url.path)
+                var item = ClipboardItem(kind: .image, text: nil, filePath: url.path, date: Date(), appName: sourceName)
+                item.contentHash = hash
+                item.buildSearchText()
+                add(item)
             } catch {
                 NSLog("AlfredClone: failed to save clipboard image: \(error)")
             }
@@ -123,7 +152,9 @@ final class ClipboardStore: ObservableObject {
 
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
             let text = urls.map(\.path).joined(separator: "\n")
-            add(ClipboardItem(kind: .files, text: text, filePath: nil, date: Date(), appName: sourceName))
+            var item = ClipboardItem(kind: .files, text: text, filePath: nil, date: Date(), appName: sourceName)
+            item.buildSearchText()
+            add(item)
         }
     }
 
@@ -137,12 +168,27 @@ final class ClipboardStore: ObservableObject {
     // MARK: Mutations
 
     private func add(_ item: ClipboardItem) {
-        if let existing = items.first(where: { $0.sameContent(as: item) }) {
-            items.removeAll { $0.id == existing.id }
+        var item = item
+        if item.searchText == nil { item.buildSearchText() }
+
+        let duplicate = items.first { existing in
+            if item.kind == .image, let hash = item.contentHash {
+                return existing.kind == .image && existing.contentHash == hash
+            }
+            return existing.sameContent(as: item)
         }
+        if let duplicate {
+            items.removeAll { $0.id == duplicate.id }
+            deleteImageFile(duplicate)
+        }
+
         items.insert(item, at: 0)
         trimIfNeeded()
         saveSoon()
+    }
+
+    private static func sha256(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
     private func trimIfNeeded() {
@@ -202,26 +248,34 @@ final class ClipboardStore: ObservableObject {
         }
     }
 
+    /// 编码最多 120 条、每条可达 200KB 的文本，必须离开主线程，否则复制大段内容会卡 UI。
+    private static let writeQueue = DispatchQueue(label: "com.alfredclone.clipboard.write",
+                                                  qos: .utility)
+
     private func saveSoon() {
         saveWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            guard let data = try? encoder.encode(self.items) else { return }
-            try? data.write(to: Self.fileURL, options: .atomic)
+        let snapshot = items
+        let work = DispatchWorkItem {
+            Self.writeQueue.async { Self.persist(snapshot) }
         }
         saveWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
     }
 
+    private static func persist(_ items: [ClipboardItem]) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(items) else { return }
+        try? data.write(to: fileURL, options: .atomic)
+        // 剪贴板可能包含密码等敏感内容，收紧到仅当前用户可读。
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                               ofItemAtPath: fileURL.path)
+    }
+
     func flush() {
         saveWork?.cancel()
         saveWork = nil
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        if let data = try? encoder.encode(items) {
-            try? data.write(to: Self.fileURL, options: .atomic)
-        }
+        let snapshot = items
+        Self.writeQueue.sync { Self.persist(snapshot) }
     }
 }

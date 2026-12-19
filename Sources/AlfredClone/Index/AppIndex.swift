@@ -6,7 +6,19 @@ struct AppEntry: Identifiable, Hashable {
     let name: String
     let bundleID: String?
 
+    /// 扫描时一次性算好，避免每次按键对每个应用重复分词。
+    let preparedName: FuzzyMatcher.Prepared
+    let preparedBundleID: FuzzyMatcher.Prepared?
+
     var id: String { path }
+
+    init(path: String, name: String, bundleID: String?) {
+        self.path = path
+        self.name = name
+        self.bundleID = bundleID
+        preparedName = FuzzyMatcher.prepare(name)
+        preparedBundleID = bundleID.map(FuzzyMatcher.prepare)
+    }
 }
 
 final class AppIndex: ObservableObject {
@@ -15,14 +27,20 @@ final class AppIndex: ObservableObject {
     @Published private(set) var apps: [AppEntry] = []
     @Published private(set) var isLoading = false
 
+    private var scanToken = 0
+
     private init() {}
 
     func load() {
         guard !isLoading else { return }
         isLoading = true
+        scanToken &+= 1
+        let token = scanToken
         DispatchQueue.global(qos: .userInitiated).async {
             let scanned = AppIndex.scanApplications()
             DispatchQueue.main.async {
+                // 已有更新的扫描（reload）启动时，丢弃这次过期结果。
+                guard token == self.scanToken else { return }
                 self.apps = scanned
                 self.isLoading = false
             }
@@ -30,6 +48,8 @@ final class AppIndex: ObservableObject {
     }
 
     func reload() {
+        // 让正在进行的扫描失效，避免两次扫描并发完成后互相覆盖。
+        scanToken &+= 1
         isLoading = false
         load()
     }

@@ -36,11 +36,30 @@ struct AlfredCloneApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var instanceLockFD: Int32 = -1
+    private var showRequestObserver: NSObjectProtocol?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
 
         if CommandLine.arguments.contains("--selftest") {
             SelfTest.run()
+        }
+
+        // 单实例：重复启动时通知已运行的实例呼出启动器，然后退出。
+        // 否则两个进程会同时轮询剪贴板、写同一份 JSON，且热键注册失败。
+        guard acquireInstanceLock() else {
+            DistributedNotificationCenter.default().postNotificationName(.launcherShowRequest,
+                                                                         object: nil,
+                                                                         userInfo: nil,
+                                                                         deliverImmediately: true)
+            // 直接退出，避免 applicationWillTerminate 里的 flush/save 覆盖运行中实例的数据。
+            exit(0)
+        }
+        showRequestObserver = DistributedNotificationCenter.default().addObserver(
+            forName: .launcherShowRequest, object: nil, queue: .main
+        ) { _ in
+            LauncherController.shared.show()
         }
 
         let store = PreferencesStore.shared
@@ -104,4 +123,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
+
+    /// 用 flock 持有进程级文件锁；进程退出（包括崩溃）时内核会自动释放。
+    private func acquireInstanceLock() -> Bool {
+        let path = AppPaths.applicationSupport.appendingPathComponent(".instance.lock").path
+        let fd = open(path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { return true }
+        if flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            close(fd)
+            return false
+        }
+        instanceLockFD = fd
+        return true
+    }
+}
+
+extension Notification.Name {
+    static let launcherShowRequest = Notification.Name("AlfredClone.launcherShowRequest")
 }

@@ -7,7 +7,7 @@ final class LauncherPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     override func cancelOperation(_ sender: Any?) {
-        LauncherController.shared.hide()
+        LauncherController.shared.handleEscape()
     }
 }
 
@@ -21,6 +21,8 @@ final class LauncherController: NSObject, NSWindowDelegate {
     private var topY: CGFloat = 0
     private var lastShowDate = Date.distantPast
     private let preferredWidth: CGFloat = 720
+    /// 呼出启动器前的最前台应用，隐藏时把焦点还回去。
+    private var previousApp: NSRunningApplication?
 
     private override init() {
         super.init()
@@ -43,6 +45,11 @@ final class LauncherController: NSObject, NSWindowDelegate {
         ensurePanel()
         guard let panel else { return }
 
+        if let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            previousApp = front
+        }
+
         positionPanel()
         model.prepareForShow(initialQuery: initialQuery)
         resizePanel()
@@ -62,11 +69,26 @@ final class LauncherController: NSObject, NSWindowDelegate {
         show(initialQuery: "clip")
     }
 
-    func hide() {
+    /// - Parameter restoreFocus: 为 true 时把焦点还给呼出前的应用。
+    ///   用户主动点击其他应用导致失焦（windowDidResignKey）时必须传 false，否则会把焦点抢回来。
+    func hide(restoreFocus: Bool = true) {
         guard let panel, panel.isVisible else { return }
         removeKeyMonitor()
         model.prepareForHide()
         panel.orderOut(nil)
+
+        if restoreFocus, let app = previousApp,
+           !app.isTerminated,
+           app.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            app.activate(options: [])
+        }
+        previousApp = nil
+    }
+
+    /// 供面板的 `cancelOperation` 复用与键盘 ⎋ 相同的分级逻辑：
+    /// 先收起动作面板，再清空查询，最后才隐藏；输入法组字期间不会直接关闭。
+    func handleEscape() {
+        model.handleEscape()
     }
 
     func toggle() {
@@ -265,7 +287,7 @@ final class LauncherController: NSObject, NSWindowDelegate {
 
     func windowDidResignKey(_ notification: Notification) {
         guard Date().timeIntervalSince(lastShowDate) > 0.25 else { return }
-        hide()
+        hide(restoreFocus: false)
     }
 
     // MARK: Key monitor

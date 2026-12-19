@@ -74,53 +74,32 @@ enum WorkflowRunner {
         case .appleScript:
             let source = workflow.payload.replacingOccurrences(of: "{query}", with: arg)
             DispatchQueue.global(qos: .userInitiated).async {
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-                p.arguments = ["-e", source]
-                let err = Pipe()
-                p.standardError = err
-                do { try p.run() } catch {
-                    DispatchQueue.main.async { showError(error.localizedDescription) }
+                guard let result = ProcessRunner.run("/usr/bin/osascript", arguments: ["-e", source]) else {
+                    showError("无法启动 osascript")
                     return
                 }
-                p.waitUntilExit()
-                if p.terminationStatus != 0 {
-                    let msg = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "AppleScript 执行失败"
-                    DispatchQueue.main.async { showError(msg) }
+                if result.status != 0 {
+                    showError(result.stderr.isEmpty ? "AppleScript 执行失败" : result.stderr)
                 }
             }
 
         case .script:
             let script = workflow.payload.replacingOccurrences(of: "{query}", with: arg)
+            let captureOutput = workflow.captureOutput
             DispatchQueue.global(qos: .userInitiated).async {
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: "/bin/zsh")
-                p.arguments = ["-lc", script]
                 var env = ProcessInfo.processInfo.environment
                 env["WF_ARG"] = arg
                 env["WF_QUERY"] = arg
-                p.environment = env
-                let out = Pipe()
-                let err = Pipe()
-                if workflow.captureOutput {
-                    p.standardOutput = out
-                    p.standardError = err
-                }
-                do { try p.run() } catch {
-                    DispatchQueue.main.async { showError(error.localizedDescription) }
-                    return
-                }
-                if workflow.captureOutput {
-                    let data = out.fileHandleForReading.readDataToEndOfFile()
-                    p.waitUntilExit()
-                    let output = String(data: data, encoding: .utf8)?
-                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    let status = p.terminationStatus
-                    let errData = err.fileHandleForReading.readDataToEndOfFile()
+
+                if captureOutput {
+                    guard let result = ProcessRunner.run("/bin/zsh", arguments: ["-lc", script], environment: env) else {
+                        showError("无法启动 zsh")
+                        return
+                    }
+                    let output = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
                     DispatchQueue.main.async {
-                        if status != 0 {
-                            let e = String(data: errData, encoding: .utf8) ?? "脚本执行失败"
-                            showError(e)
+                        if result.status != 0 {
+                            showError(result.stderr.isEmpty ? "脚本执行失败（退出码 \(result.status)）" : result.stderr)
                         } else if output.isEmpty {
                             showError("脚本没有输出")
                         } else {
@@ -129,9 +108,17 @@ enum WorkflowRunner {
                         }
                     }
                 } else {
+                    let p = Process()
+                    p.executableURL = URL(fileURLWithPath: "/bin/zsh")
+                    p.arguments = ["-lc", script]
+                    p.environment = env
+                    do { try p.run() } catch {
+                        showError(error.localizedDescription)
+                        return
+                    }
                     p.waitUntilExit()
                     if p.terminationStatus != 0 {
-                        DispatchQueue.main.async { showError("脚本执行失败（退出码 \(p.terminationStatus)）") }
+                        showError("脚本执行失败（退出码 \(p.terminationStatus)）")
                     }
                 }
             }
@@ -139,9 +126,13 @@ enum WorkflowRunner {
     }
 
     private static func showError(_ message: String) {
-        let alert = NSAlert()
-        alert.messageText = "工作流执行失败"
-        alert.informativeText = message
-        alert.runModal()
+        DispatchQueue.main.async {
+            // 菜单栏常驻应用不会自动到前台，否则弹窗可能藏在其他窗口后面。
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = "工作流执行失败"
+            alert.informativeText = message
+            alert.runModal()
+        }
     }
 }

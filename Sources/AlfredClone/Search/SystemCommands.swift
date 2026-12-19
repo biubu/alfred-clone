@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 
 struct SystemCommand: Identifiable {
@@ -32,7 +33,7 @@ enum SystemCommands {
                           subtitle: "立即锁定 Mac",
                           aliases: "lock screen 锁定 锁屏",
                           symbol: "lock",
-                          run: { Shell.zsh("pmset displaysleepnow") }),
+                          run: { SystemControl.lockScreen() }),
 
             SystemCommand(id: "sleep",
                           title: "睡眠",
@@ -146,5 +147,23 @@ enum SystemCommands {
             return (cmd, score)
         }
         .sorted { $0.1 > $1.1 }
+    }
+}
+
+enum SystemControl {
+    /// 真正锁定屏幕（等同 Ctrl⌘Q）。
+    /// macOS 没有公开的锁屏 API，这里优先调用 login.framework 的 SACLockScreenImmediate，
+    /// 失败时退回 `pmset displaysleepnow`（仅关显示器，是否立即锁定取决于系统设置）。
+    static func lockScreen() {
+        let path = "/System/Library/PrivateFrameworks/login.framework/Versions/Current/login"
+        if let handle = dlopen(path, RTLD_LAZY) {
+            if let symbol = dlsym(handle, "SACLockScreenImmediate") {
+                typealias LockFunction = @convention(c) () -> Int32
+                let lock = unsafeBitCast(symbol, to: LockFunction.self)
+                if lock() == 0 { return }
+            }
+            // 不 dlclose：避免函数仍在执行时卸载所在镜像；句柄仅一个，常驻无妨。
+        }
+        Shell.zsh("pmset displaysleepnow")
     }
 }

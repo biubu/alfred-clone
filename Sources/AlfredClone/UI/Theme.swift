@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import SwiftUI
 
 extension Color {
@@ -90,28 +91,47 @@ struct VisualEffectView: NSViewRepresentable {
 final class IconProvider {
     static let shared = IconProvider()
 
-    private var cache: [String: NSImage] = [:]
+    /// 使用 NSCache 自动淘汰；键里带尺寸，避免大图与缩略图互相污染。
+    private let cache = NSCache<NSString, NSImage>()
     private let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "heic", "tiff", "bmp", "webp", "icns"]
 
-    private init() {}
+    private init() {
+        cache.countLimit = 400
+    }
 
-    func image(forFile path: String) -> NSImage {
-        if let cached = cache[path] { return cached }
+    /// `size` 为逻辑尺寸；实际解码到 2x 像素，兼顾 Retina 与内存。
+    func image(forFile path: String, size: CGFloat = 32) -> NSImage {
+        let key = "\(path)#\(Int(size))" as NSString
+        if let cached = cache.object(forKey: key) { return cached }
 
         let ext = (path as NSString).pathExtension.lowercased()
         var image: NSImage?
         if imageExtensions.contains(ext) {
-            image = NSImage(contentsOfFile: path)
+            // 直接按目标像素解码，避免把 4000px 的原图整张读进内存。
+            image = Self.thumbnail(path: path, maxPixel: max(16, Int(size * 2)))
         }
         if image == nil {
             image = NSWorkspace.shared.icon(forFile: path)
         }
-        let result = image ?? NSImage(size: NSSize(width: 32, height: 32))
-        cache[path] = result
+        let result = image ?? NSImage(size: NSSize(width: size, height: size))
+        cache.setObject(result, forKey: key)
         return result
     }
 
     func image(forApp path: String) -> NSImage {
         image(forFile: path)
+    }
+
+    private static func thumbnail(path: String, maxPixel: Int) -> NSImage? {
+        let url = URL(fileURLWithPath: path) as CFURL
+        guard let source = CGImageSourceCreateWithURL(url, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
     }
 }

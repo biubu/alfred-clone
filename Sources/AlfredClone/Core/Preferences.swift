@@ -122,16 +122,23 @@ final class PreferencesStore: ObservableObject {
             if prefs.workflows != oldValue.workflows {
                 NotificationCenter.default.post(name: .workflowsChanged, object: nil)
             }
-            save()
+            scheduleSave()
         }
     }
+
+    private var saveWork: DispatchWorkItem?
 
     private static var fileURL: URL {
         AppPaths.applicationSupport.appendingPathComponent("preferences.json")
     }
 
+    private static let writeQueue = DispatchQueue(label: "com.alfredclone.preferences.write",
+                                                  qos: .utility)
+
     private init() {
         prefs = Self.load()
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                               ofItemAtPath: Self.fileURL.path)
     }
 
     private static func load() -> AppPreferences {
@@ -144,11 +151,31 @@ final class PreferencesStore: ObservableObject {
         }
     }
 
+    /// 拖拽 Slider 等连续修改会高频触发 didSet，这里合并写盘，避免每次 tick 都同步写文件。
+    private func scheduleSave() {
+        saveWork?.cancel()
+        let snapshot = prefs
+        let work = DispatchWorkItem {
+            Self.writeQueue.async { Self.persist(snapshot) }
+        }
+        saveWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
     func save() {
+        saveWork?.cancel()
+        saveWork = nil
+        Self.persist(prefs)
+    }
+
+    private static func persist(_ prefs: AppPreferences) {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(prefs) else { return }
-        try? data.write(to: Self.fileURL, options: .atomic)
+        try? data.write(to: fileURL, options: .atomic)
+        // 工作流里可能包含脚本/令牌，收紧权限。
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                               ofItemAtPath: fileURL.path)
     }
 
     func reset() {

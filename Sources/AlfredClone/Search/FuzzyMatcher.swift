@@ -1,12 +1,37 @@
 import Foundation
 
 struct FuzzyMatcher {
+    /// 预计算后的候选词，避免每次按键重复做小写化、分词和首字母拼装。
+    struct Prepared: Hashable {
+        let lower: String
+        let words: [String]
+        let initials: String
+    }
+
+    static func prepare(_ candidate: String) -> Prepared {
+        let lower = candidate.lowercased()
+        let words = lower.split(whereSeparator: { " -_./()[]".contains($0) }).map(String.init)
+        let initials = words.compactMap { $0.first }.map(String.init).joined()
+        return Prepared(lower: lower, words: words, initials: initials)
+    }
+
+    static func normalizedQuery(_ query: String) -> String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
     /// Returns a score when `query` matches `candidate`, nil otherwise.
     /// Higher is better.
     static func score(query: String, candidate: String) -> Int? {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let c = candidate.lowercased()
+        score(normalizedQuery: normalizedQuery(query), prepared: prepare(candidate))
+    }
+
+    static func score(query: String, prepared: Prepared) -> Int? {
+        score(normalizedQuery: normalizedQuery(query), prepared: prepared)
+    }
+
+    static func score(normalizedQuery q: String, prepared: Prepared) -> Int? {
         guard !q.isEmpty else { return 0 }
+        let c = prepared.lower
         guard !c.isEmpty else { return nil }
 
         if c == q { return 5000 }
@@ -16,14 +41,12 @@ struct FuzzyMatcher {
         }
 
         // Word-prefix match: "ps" -> "Adobe Photoshop"
-        let words = c.split(whereSeparator: { " -_./()[]".contains($0) })
-        for word in words where word.hasPrefix(q) {
+        for word in prepared.words where word.hasPrefix(q) {
             return 3200 - min(300, c.count - q.count)
         }
 
         // Acronym match: "as" -> "App Store"
-        let initials = words.compactMap { $0.first }.map(String.init).joined()
-        if !initials.isEmpty, initials.hasPrefix(q) {
+        if !prepared.initials.isEmpty, prepared.initials.hasPrefix(q) {
             return 3000
         }
 

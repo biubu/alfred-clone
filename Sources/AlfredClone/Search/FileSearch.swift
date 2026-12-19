@@ -27,7 +27,7 @@ final class FileSearch {
         p.arguments = ["-onlyin", NSHomeDirectory(), predicate]
         let pipe = Pipe()
         p.standardOutput = pipe
-        p.standardError = Pipe()
+        p.standardError = FileHandle.nullDevice
 
         lock.lock()
         process = p

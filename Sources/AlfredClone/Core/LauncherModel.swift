@@ -35,7 +35,10 @@ final class SearchResult: Identifiable {
 
 final class LauncherModel: ObservableObject {
     @Published var query: String = "" {
-        didSet { if query != oldValue { queryDidChange() } }
+        didSet {
+            guard query != oldValue, !suppressQueryChange else { return }
+            queryDidChange()
+        }
     }
     @Published private(set) var results: [SearchResult] = []
     @Published var selectedIndex = 0
@@ -55,6 +58,7 @@ final class LauncherModel: ObservableObject {
     private var refreshWork: DispatchWorkItem?
     private var fileGeneration = 0
     private var isVisible = false
+    private var suppressQueryChange = false
 
     init() {
         AppIndex.shared.$apps
@@ -89,11 +93,14 @@ final class LauncherModel: ObservableObject {
         actionsVisible = false
         actionIndex = 0
         selectedIndex = 0
+        // 静默赋值：避免 didSet 触发一次搜索，紧接着又手动 refresh/schedule 跑第二遍。
+        suppressQueryChange = true
         if let initialQuery {
             query = initialQuery
         } else if !query.isEmpty {
             query = ""
         }
+        suppressQueryChange = false
         refresh(keepSelection: false)
         scheduleFileSearch()
         focusToken += 1
@@ -274,21 +281,22 @@ final class LauncherModel: ObservableObject {
         let apps = AppIndex.shared.apps
         guard !apps.isEmpty else { return [] }
 
+        // query 对所有应用都相同，归一化一次；候选的小写/分词已在扫描时预先算好。
+        let normalizedQuery = FuzzyMatcher.normalizedQuery(query)
         var scored: [(AppEntry, Double)] = []
         for app in apps {
-            guard let base = appScore(app, query: query) else { continue }
+            guard let base = appScore(app, normalizedQuery: normalizedQuery) else { continue }
             scored.append((app, Double(base) + RecentsStore.shared.score(for: app.path)))
         }
         scored.sort { $0.1 > $1.1 }
         return scored.prefix(16).map { appResult($0.0) }
     }
 
-    private func appScore(_ app: AppEntry, query: String) -> Int? {
-        var best = FuzzyMatcher.score(query: query, candidate: app.name)
-        if let bundleID = app.bundleID {
-            if let s = FuzzyMatcher.score(query: query, candidate: bundleID) {
-                best = max(best ?? 0, s - 800)
-            }
+    private func appScore(_ app: AppEntry, normalizedQuery: String) -> Int? {
+        var best = FuzzyMatcher.score(normalizedQuery: normalizedQuery, prepared: app.preparedName)
+        if let preparedBundleID = app.preparedBundleID,
+           let s = FuzzyMatcher.score(normalizedQuery: normalizedQuery, prepared: preparedBundleID) {
+            best = max(best ?? 0, s - 800)
         }
         return best
     }
@@ -382,7 +390,11 @@ final class LauncherModel: ObservableObject {
             filtered = items
         } else {
             filtered = items.filter { item in
-                item.previewTitle.lowercased().contains(filter)
+                if let searchText = item.searchText {
+                    return searchText.contains(filter)
+                }
+                // 兼容旧版本写入、没有 searchText 的记录。
+                return item.previewTitle.lowercased().contains(filter)
                     || (item.text ?? "").lowercased().contains(filter)
                     || (item.appName ?? "").lowercased().contains(filter)
             }
@@ -447,9 +459,10 @@ final class LauncherModel: ObservableObject {
         let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
         let p = path
 
-        var actions: [ResultAction] = [
+        let actions: [ResultAction] = [
             ResultAction(title: "打开", symbol: "arrow.up.forward.app") {
                 NSWorkspace.shared.open(URL(fileURLWithPath: p))
+                RecentsStore.shared.record(p)
             },
             ResultAction(title: "在 Finder 中显示", symbol: "folder") {
                 FileActions.reveal(p)
@@ -464,10 +477,6 @@ final class LauncherModel: ObservableObject {
                 FileActions.moveToTrash(p)
             }
         ]
-        actions[0] = ResultAction(title: "打开", symbol: "arrow.up.forward.app") {
-            NSWorkspace.shared.open(URL(fileURLWithPath: p))
-            RecentsStore.shared.record(p)
-        }
 
         return SearchResult(id: "file-\(path)",
                             title: name,

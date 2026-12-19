@@ -12,7 +12,8 @@ enum AppPaths {
 
     static var clipboardImages: URL {
         let dir = applicationSupport.appendingPathComponent("ClipboardImages", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
         return dir
     }
 
@@ -78,26 +79,74 @@ enum FileActions {
     }
 }
 
+enum ProcessRunner {
+    struct Output {
+        let status: Int32
+        let stdout: String
+        let stderr: String
+    }
+
+    /// 并发读取 stdout / stderr 后再等待退出。
+    /// 若只读 stdout、把 stderr 留在管道里，子进程写满 64KB 管道缓冲区就会永久阻塞。
+    static func run(_ executable: String,
+                    arguments: [String],
+                    environment: [String: String]? = nil) -> Output? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        if let environment { process.environment = environment }
+
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+
+        do {
+            try process.run()
+        } catch {
+            return nil
+        }
+
+        final class DataBox: @unchecked Sendable {
+            var data = Data()
+        }
+        let outBox = DataBox()
+        let errBox = DataBox()
+        let group = DispatchGroup()
+
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            outBox.data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            errBox.data = errPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+
+        group.wait()
+        process.waitUntilExit()
+
+        return Output(status: process.terminationStatus,
+                      stdout: String(data: outBox.data, encoding: .utf8) ?? "",
+                      stderr: String(data: errBox.data, encoding: .utf8) ?? "")
+    }
+}
+
 enum Shell {
     @discardableResult
     static func run(_ command: String, arguments: [String] = [], capture: Bool = false) -> String? {
+        if capture {
+            return ProcessRunner.run(command, arguments: arguments)?.stdout
+        }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: command)
         p.arguments = arguments
-        let pipe = Pipe()
-        if capture {
-            p.standardOutput = pipe
-            p.standardError = Pipe()
-        }
         do {
             try p.run()
         } catch {
             return nil
-        }
-        if capture {
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            p.waitUntilExit()
-            return String(data: data, encoding: .utf8)
         }
         return nil
     }
