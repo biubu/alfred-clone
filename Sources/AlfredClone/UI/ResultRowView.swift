@@ -35,7 +35,7 @@ struct ResultRowView: View {
                 .padding(.leading, 2)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(result.title)
+                highlightedTitle
                     .font(.system(size: theme.fontSize + 1, weight: isSelected ? .semibold : .regular))
                     .foregroundColor(theme.primaryText)
                     .lineLimit(1)
@@ -74,5 +74,21 @@ struct ResultRowView: View {
                 .strokeBorder(isSelected ? theme.accent.opacity(0.55) : Color.clear, lineWidth: 1)
         )
         .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    /// 标题里命中的字符用强调色 + 加粗标出，方便扫读匹配原因。
+    private var highlightedTitle: Text {
+        let indices = Set(result.titleHighlights)
+        guard !indices.isEmpty else { return Text(result.title) }
+        var output = Text("")
+        for (index, character) in result.title.enumerated() {
+            let piece = Text(String(character))
+            if indices.contains(index) {
+                output = output + piece.foregroundColor(theme.accent).bold()
+            } else {
+                output = output + piece
+            }
+        }
+        return output
     }
 }

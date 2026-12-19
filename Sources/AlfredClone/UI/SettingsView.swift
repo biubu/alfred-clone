@@ -94,7 +94,7 @@ struct SettingsView: View {
 
             Spacer()
 
-            Text("Alfred Clone 1.0")
+            Text("Alfred Clone \(AppInfo.shortVersion)")
                 .font(.system(size: 10))
                 .foregroundColor(.secondary.opacity(0.7))
                 .padding(.horizontal, 9)
@@ -335,6 +335,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("在启动器输入 clip 或 cb 打开历史，输入 clip 关键词 可过滤。")
                     Text("选中记录按 ⏎ 复制到系统剪贴板，然后按 ⌘V 粘贴。")
+                    Text("按 ⇥ 展开动作面板可置顶记录；置顶项始终排在前面，且不会被自动清理。")
                     Text("图片以 PNG 形式保存在 Application Support 目录，删除记录时会一并清理。")
                 }
                 .font(.system(size: 11))
@@ -488,7 +489,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Alfred Clone")
                         .font(.system(size: 22, weight: .bold))
-                    Text("版本 1.0 · SwiftUI 原生 macOS 启动器")
+                    Text("版本 \(AppInfo.version) · SwiftUI 原生 macOS 启动器")
                         .font(.system(size: 12))
                         .foregroundColor(.secondary)
                     Text("灵感来自 Alfred，独立实现。")
@@ -505,6 +506,7 @@ struct SettingsView: View {
                     shortcutRow("⏎", "执行主操作")
                     shortcutRow("⇥", "展开动作面板")
                     shortcutRow("⌘ 1–9", "执行对应的快捷动作")
+                    shortcutRow("⌘ Y", "Quick Look 预览选中的文件或图片")
                     shortcutRow("⎋", "清空搜索 / 关闭面板")
                     shortcutRow("⌘ ,", "打开偏好设置")
                 }

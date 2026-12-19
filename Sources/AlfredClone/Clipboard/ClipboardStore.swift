@@ -28,6 +28,10 @@ struct ClipboardItem: Identifiable, Codable, Equatable {
     var contentHash: String? = nil
     /// 预先小写化的检索前缀，避免过滤时对每条 200KB 文本反复 lowercased()。
     var searchText: String? = nil
+    /// 置顶/收藏；使用可选类型以兼容旧版本 JSON（缺少该字段时视为未置顶）。
+    var pinned: Bool? = nil
+
+    var isPinned: Bool { pinned == true }
 
     /// 在入库时调用，构造用于快速过滤的检索文本。
     mutating func buildSearchText() {
@@ -41,7 +45,10 @@ struct ClipboardItem: Identifiable, Codable, Equatable {
         switch kind {
         case .text:
             let t = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return t.isEmpty ? "（空文本）" : t.replacingOccurrences(of: "\n", with: " ")
+            if t.isEmpty { return "（空文本）" }
+            let singleLine = t.replacingOccurrences(of: "\n", with: " ")
+            // 长文本只在列表里展示开头，避免整段 200KB 文本参与每帧的布局与字符串比较。
+            return singleLine.count > 200 ? String(singleLine.prefix(200)) + "…" : singleLine
         case .image:
             return "[图片] \(appName ?? "剪贴板")"
         case .files:
@@ -178,6 +185,8 @@ final class ClipboardStore: ObservableObject {
             return existing.sameContent(as: item)
         }
         if let duplicate {
+            // 重复复制已置顶的内容时保留置顶状态。
+            if duplicate.isPinned { item.pinned = true }
             items.removeAll { $0.id == duplicate.id }
             deleteImageFile(duplicate)
         }
@@ -193,9 +202,32 @@ final class ClipboardStore: ObservableObject {
 
     private func trimIfNeeded() {
         guard items.count > maxItems else { return }
-        let removed = Array(items[maxItems...])
-        items.removeSubrange(maxItems...)
+        // 置顶项永不自动清理；未置顶项共享剩余名额。
+        let pinnedCount = items.filter(\.isPinned).count
+        let unpinnedBudget = max(0, maxItems - pinnedCount)
+        var kept: [ClipboardItem] = []
+        var removed: [ClipboardItem] = []
+        var unpinnedKept = 0
+        for item in items {
+            if item.isPinned {
+                kept.append(item)
+            } else if unpinnedKept < unpinnedBudget {
+                kept.append(item)
+                unpinnedKept += 1
+            } else {
+                removed.append(item)
+            }
+        }
+        items = kept
         for item in removed { deleteImageFile(item) }
+    }
+
+    /// 置顶 / 取消置顶单条记录。
+    func setPinned(_ item: ClipboardItem, _ pinned: Bool) {
+        guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
+        items[index].pinned = pinned
+        trimIfNeeded()
+        saveSoon()
     }
 
     func copyToPasteboard(_ item: ClipboardItem) {

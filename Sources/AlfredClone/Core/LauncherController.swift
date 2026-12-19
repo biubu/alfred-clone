@@ -91,6 +91,15 @@ final class LauncherController: NSObject, NSWindowDelegate {
         model.handleEscape()
     }
 
+    /// Quick Look 关闭后把键盘焦点还给仍可见的启动器面板。
+    func refocus() {
+        guard let panel, panel.isVisible else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKey()
+        installKeyMonitor()
+        model.focusToken += 1
+    }
+
     func toggle() {
         if let panel, panel.isVisible {
             hide()
@@ -286,6 +295,8 @@ final class LauncherController: NSObject, NSWindowDelegate {
     // MARK: NSWindowDelegate
 
     func windowDidResignKey(_ notification: Notification) {
+        // Quick Look 预览面板成为 key window 时不算"用户离开启动器"。
+        if QuickLookController.shared.isActive || QuickLookController.shared.isVisible { return }
         guard Date().timeIntervalSince(lastShowDate) > 0.25 else { return }
         hide(restoreFocus: false)
     }

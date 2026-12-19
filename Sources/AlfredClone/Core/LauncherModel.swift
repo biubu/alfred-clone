@@ -22,14 +22,27 @@ final class SearchResult: Identifiable {
     let kindLabel: String
     let icon: IconSpec
     let actions: [ResultAction]
+    /// 可通过 ⌘Y / 动作面板调用 Quick Look 的文件列表。
+    let previewURLs: [URL]
+    /// 标题中与查询匹配的字符下标（按原字符串的 Character 偏移），用于高亮。
+    let titleHighlights: [Int]
 
-    init(id: String, title: String, subtitle: String, kindLabel: String, icon: IconSpec, actions: [ResultAction]) {
+    init(id: String,
+         title: String,
+         subtitle: String,
+         kindLabel: String,
+         icon: IconSpec,
+         actions: [ResultAction],
+         previewURLs: [URL] = [],
+         titleHighlights: [Int] = []) {
         self.id = id
         self.title = title
         self.subtitle = subtitle
         self.kindLabel = kindLabel
         self.icon = icon
         self.actions = actions
+        self.previewURLs = previewURLs
+        self.titleHighlights = titleHighlights
     }
 }
 
@@ -108,6 +121,7 @@ final class LauncherModel: ObservableObject {
 
     func prepareForHide() {
         isVisible = false
+        QuickLookController.shared.close()
         fileWork?.cancel()
         fileWork = nil
         fileSearch.cancel()
@@ -200,7 +214,7 @@ final class LauncherModel: ObservableObject {
             guard let self else { return }
             self.fileSearch.search(raw, limit: limit) { [weak self] paths in
                 guard let self, self.fileGeneration == generation else { return }
-                self.fileResults = paths.map { self.fileResult(path: $0) }
+                self.fileResults = paths.map { self.fileResult(path: $0, query: raw) }
                 self.merge(keepSelection: true)
             }
         }
@@ -289,7 +303,7 @@ final class LauncherModel: ObservableObject {
             scored.append((app, Double(base) + RecentsStore.shared.score(for: app.path)))
         }
         scored.sort { $0.1 > $1.1 }
-        return scored.prefix(16).map { appResult($0.0) }
+        return scored.prefix(16).map { appResult($0.0, query: query) }
     }
 
     private func appScore(_ app: AppEntry, normalizedQuery: String) -> Int? {
@@ -301,7 +315,7 @@ final class LauncherModel: ObservableObject {
         return best
     }
 
-    private func appResult(_ app: AppEntry) -> SearchResult {
+    private func appResult(_ app: AppEntry, query: String = "") -> SearchResult {
         let path = app.path
         var actions: [ResultAction] = [
             ResultAction(title: "打开", symbol: "arrow.up.forward.app") {
@@ -322,13 +336,18 @@ final class LauncherModel: ObservableObject {
                 running.terminate()
             })
         }
+        actions.append(ResultAction(title: "快速查看", symbol: "eye") {
+            QuickLookController.shared.toggle(for: [URL(fileURLWithPath: path)])
+        })
 
         return SearchResult(id: "app-\(path)",
                             title: app.name,
                             subtitle: AppPaths.abbreviated(path),
                             kindLabel: "应用",
                             icon: .app(path),
-                            actions: actions)
+                            actions: actions,
+                            previewURLs: [URL(fileURLWithPath: path)],
+                            titleHighlights: FuzzyMatcher.highlightIndices(query: query, candidate: app.name))
     }
 
     private func workflowResults(query: String, lower: String, workflows: [Workflow]) -> [SearchResult] {
@@ -379,7 +398,8 @@ final class LauncherModel: ObservableObject {
                                 subtitle: cmd.subtitle,
                                 kindLabel: "系统",
                                 icon: .system(cmd.symbol),
-                                actions: [ResultAction(title: "运行", symbol: "play.fill", run: cmd.run)])
+                                actions: [ResultAction(title: "运行", symbol: "play.fill", run: cmd.run)],
+                                titleHighlights: FuzzyMatcher.highlightIndices(query: query, candidate: cmd.title))
         }
     }
 
@@ -400,18 +420,43 @@ final class LauncherModel: ObservableObject {
             }
         }
 
-        return filtered.prefix(24).map { item in
+        // 置顶项始终排在前面，其余保持原有时间顺序（稳定分区）。
+        let ordered = filtered.filter(\.isPinned) + filtered.filter { !$0.isPinned }
+
+        return ordered.prefix(24).map { item in
             var actions: [ResultAction] = [
                 ResultAction(title: "复制到剪贴板", symbol: "doc.on.doc") {
                     ClipboardStore.shared.copyToPasteboard(item)
+                },
+                ResultAction(title: item.isPinned ? "取消置顶" : "置顶",
+                             symbol: item.isPinned ? "pin.slash" : "pin") {
+                    ClipboardStore.shared.setPinned(item, !item.isPinned)
                 },
                 ResultAction(title: "删除这条记录", symbol: "trash") {
                     ClipboardStore.shared.delete(item)
                 }
             ]
+            let previewURLs: [URL]
+            switch item.kind {
+            case .image:
+                previewURLs = item.filePath.map { [URL(fileURLWithPath: $0)] } ?? []
+            case .files:
+                previewURLs = (item.text ?? "")
+                    .split(separator: "\n")
+                    .map { URL(fileURLWithPath: String($0)) }
+                    .filter { FileManager.default.fileExists(atPath: $0.path) }
+            case .text:
+                previewURLs = []
+            }
+
             if item.kind == .image, let path = item.filePath {
                 actions.append(ResultAction(title: "在 Finder 中显示", symbol: "folder") {
                     FileActions.reveal(path)
+                })
+            }
+            if !previewURLs.isEmpty {
+                actions.append(ResultAction(title: "快速查看", symbol: "eye") {
+                    QuickLookController.shared.toggle(for: previewURLs)
                 })
             }
 
@@ -427,7 +472,8 @@ final class LauncherModel: ObservableObject {
                                 subtitle: item.previewSubtitle,
                                 kindLabel: item.kind.label,
                                 icon: icon,
-                                actions: actions)
+                                actions: actions,
+                                previewURLs: previewURLs)
         }
     }
 
@@ -453,7 +499,7 @@ final class LauncherModel: ObservableObject {
                             actions: actions)
     }
 
-    private func fileResult(path: String) -> SearchResult {
+    private func fileResult(path: String, query: String = "") -> SearchResult {
         let url = URL(fileURLWithPath: path)
         let name = FileManager.default.displayName(atPath: path)
         let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
@@ -463,6 +509,9 @@ final class LauncherModel: ObservableObject {
             ResultAction(title: "打开", symbol: "arrow.up.forward.app") {
                 NSWorkspace.shared.open(URL(fileURLWithPath: p))
                 RecentsStore.shared.record(p)
+            },
+            ResultAction(title: "快速查看", symbol: "eye") {
+                QuickLookController.shared.toggle(for: [URL(fileURLWithPath: p)])
             },
             ResultAction(title: "在 Finder 中显示", symbol: "folder") {
                 FileActions.reveal(p)
@@ -483,7 +532,9 @@ final class LauncherModel: ObservableObject {
                             subtitle: AppPaths.abbreviated(path),
                             kindLabel: isDir ? "文件夹" : "文件",
                             icon: .file(path),
-                            actions: actions)
+                            actions: actions,
+                            previewURLs: [url],
+                            titleHighlights: FuzzyMatcher.highlightIndices(query: query, candidate: name))
     }
 
     private func clipboardHintResult() -> SearchResult {
@@ -598,6 +649,12 @@ final class LauncherModel: ObservableObject {
         actionIndex = 0
     }
 
+    /// ⌘Y：对当前选中结果打开/关闭 Quick Look。
+    func toggleQuickLook() {
+        guard let result = selectedResult, !result.previewURLs.isEmpty else { return }
+        QuickLookController.shared.toggle(for: result.previewURLs)
+    }
+
     func activateSelection() {
         if actionsVisible {
             guard currentActions.indices.contains(actionIndex) else { return }
@@ -704,6 +761,10 @@ final class LauncherModel: ObservableObject {
         let command = event.modifierFlags.contains(.command)
 
         if command, let chars = event.charactersIgnoringModifiers {
+            if chars == "y" || chars == "Y" {
+                toggleQuickLook()
+                return true
+            }
             if chars == "," {
                 onHide?()
                 SettingsWindowController.shared.show()

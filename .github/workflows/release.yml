@@ -1,0 +1,48 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 运行测试
+        run: swift test
+
+      - name: 打包 .app（版本号取自 tag）
+        env:
+          APP_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+        run: |
+          if [ -n "$APP_VERSION" ]; then
+            APP_VERSION="${APP_VERSION#v}"
+          else
+            unset APP_VERSION
+          fi
+          ./Scripts/build-app.sh
+
+      - name: 压缩为 zip
+        run: |
+          cd dist
+          ditto -c -k --sequesterRsrc --keepParent AlfredClone.app "AlfredClone-${GITHUB_REF_NAME:-dev}.zip"
+
+      - name: 创建 GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/AlfredClone-*.zip
+          generate_release_notes: true
+
+      - name: 上传工作流产物
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlfredClone-app
+          path: dist/AlfredClone-*.zip

@@ -40,7 +40,7 @@ struct FuzzyMatcher {
             return 4000 - min(400, c.count - q.count)
         }
 
-        // Word-prefix match: "ps" -> "Adobe Photoshop"
+        // Word-prefix match: "ph" -> "Adobe Photoshop"
         for word in prepared.words where word.hasPrefix(q) {
             return 3200 - min(300, c.count - q.count)
         }
@@ -84,5 +84,46 @@ struct FuzzyMatcher {
 
     static func matches(query: String, candidate: String) -> Bool {
         score(query: query, candidate: candidate) != nil
+    }
+
+    /// 返回 query 在 candidate 中命中的字符下标（针对原字符串），用于结果高亮。
+    /// 连续/子串匹配会整段高亮；否则按顺序高亮子序列命中的字符。
+    static func highlightIndices(query: String, candidate: String) -> [Int] {
+        let q = normalizedQuery(query)
+        guard !q.isEmpty else { return [] }
+
+        let originalChars = Array(candidate)
+        let loweredChars = Array(candidate.lowercased())
+        // 少数语言小写化会改变字符数，此时无法安全映射回原下标，直接放弃高亮。
+        guard loweredChars.count == originalChars.count else { return [] }
+
+        let qChars = Array(q)
+
+        // 优先整段连续匹配（前缀 / 子串）。
+        if qChars.count <= loweredChars.count {
+            let lastStart = loweredChars.count - qChars.count
+            for start in 0...lastStart {
+                var matched = true
+                for offset in 0..<qChars.count where loweredChars[start + offset] != qChars[offset] {
+                    matched = false
+                    break
+                }
+                if matched {
+                    return Array(start..<(start + qChars.count))
+                }
+            }
+        }
+
+        // 退化为有序子序列。
+        var indices: [Int] = []
+        var qi = 0
+        for (i, ch) in loweredChars.enumerated() {
+            guard qi < qChars.count else { break }
+            if ch == qChars[qi] {
+                indices.append(i)
+                qi += 1
+            }
+        }
+        return qi == qChars.count ? indices : []
     }
 }
